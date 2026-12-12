@@ -8,6 +8,7 @@
 #define CORNER      0.035  // rounded corner radius
 #define SCANLINES   0.50   // darkness of the gap between lines (0 = off)
 #define SCAN_PERIOD 3.0    // screen pixels per scanline (480 / 3 = 160 lines)
+#define SCAN_SCALE  1.0    // screen pixels per pixel of a 480-line screen (tv.py sets it)
 #define MASK        0.20   // RGB aperture grille strength
 #define SOFTNESS    0.45   // horizontal beam blur
 #define CHROMA      1.2    // red/blue convergence error, in pixels
@@ -37,7 +38,7 @@ vec4 hook() {
 
     // Scanlines in screen space (avoids moire); bright pixels bleed into the gap.
     vec2 pix = floor(HOOKED_pos * HOOKED_size);
-    if (mod(pix.y, SCAN_PERIOD) >= 1.0)
+    if (mod(pix.y, SCAN_PERIOD * SCAN_SCALE) >= SCAN_SCALE)
         col *= 1.0 - SCANLINES * (1.0 - 0.5 * lum);
 
     // Aperture grille.

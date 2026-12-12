@@ -42,17 +42,30 @@ case "$amp" in
         fi
         ;;
     *)
-        AUDIO="alsa/plughw:CARD=Headphones"  # the 3.5mm jack
+        AUDIO="auto"  # tv.py picks: the HDMI screen if there is one, else the 3.5mm jack
         ;;
+esac
+
+echo "== Controls"
+printf "Rotary encoder knobs connected? (No: the touchscreen does everything) [Y/n] "
+read -r knobs
+case "$knobs" in
+    [nN]*) KNOBS=0 ;;
+    *) KNOBS=1 ;;
 esac
 
 if [ -f "$CONFIG" ]; then
     echo "== Keeping existing config.json (audio set to $AUDIO)"
-    python3 - "$CONFIG" "$AUDIO" <<'EOF'
+    python3 - "$CONFIG" "$AUDIO" "$KNOBS" <<'EOF'
 import json, sys
-path, audio = sys.argv[1:]
+path, audio, knobs = sys.argv[1:]
 cfg = json.load(open(path))
 cfg["audio_device"] = audio
+for knob in ("encoder", "volume_encoder"):
+    if knobs == "0":
+        cfg[knob] = None
+    elif cfg.get(knob, {}) is None:
+        del cfg[knob]  # back to the default pins
 json.dump(cfg, open(path, "w"), indent=2)
 EOF
 else
@@ -69,13 +82,16 @@ else
     done
     printf "YouTube playlist URL for a YouTube channel (optional, Enter to skip): "
     read -r playlist
-    python3 - "$CONFIG" "$server" "$key" "$AUDIO" "$playlist" <<'EOF'
+    python3 - "$CONFIG" "$server" "$key" "$AUDIO" "$playlist" "$KNOBS" <<'EOF'
 import json, sys
-path, server, key, audio, playlist = (a.strip() for a in sys.argv[1:])
+path, server, key, audio, playlist, knobs = (a.strip() for a in sys.argv[1:])
 if "://" not in server:
     server = "http://" + server  # "192.168.1.20:8096" is fine too
-json.dump({"server": server.rstrip("/"), "api_key": key, "user": "", "audio_device": audio,
-           "youtube_playlist": playlist}, open(path, "w"), indent=2)
+cfg = {"server": server.rstrip("/"), "api_key": key, "user": "", "audio_device": audio,
+       "youtube_playlist": playlist}
+if knobs == "0":
+    cfg["encoder"] = cfg["volume_encoder"] = None
+json.dump(cfg, open(path, "w"), indent=2)
 EOF
     chmod 600 "$CONFIG"
 fi

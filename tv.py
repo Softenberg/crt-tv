@@ -7,9 +7,11 @@ it to brightness (back to volume after 5 idle seconds).
 Touchscreen: tap for what's on and the control bar, swipe up/down to change
 channel, swipe sideways to skip, long-press for settings.
 PC channel (Moonlight): the touchscreen is the PC's mouse; turn the channel knob to leave,
-click to reconnect, hold for settings.
+click to reconnect, hold for settings. Without knobs, hold a finger still on the screen for
+3 s: the TV takes the screen back and shows the control bar (back to the PC if left alone).
 For testing over SSH:
-  echo up|down|click|hold|menu|restart|glitch|vol+|vol-|knob|tap X Y|swipe DIR|quit > /tmp/crt-tv.cmd
+  echo up|down|click|hold|menu|restart|glitch|vol+|vol-|knob|touchhold|tap X Y|swipe DIR|quit \
+      > /tmp/crt-tv.cmd
 """
 
 import datetime
@@ -46,7 +48,27 @@ CLOCK_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
 FIFO_PATH = "/tmp/crt-tv.cmd"
 MPV_SOCK = "/tmp/crt-tv-mpv.sock"
 
-SCREEN_W, SCREEN_H = 800, 480
+
+
+def display_mode():
+    """The connected screen's mode, (width, height), or None: the first one DRM lists, its
+    preferred mode, which is what mpv picks."""
+    for status in sorted(Path("/sys/class/drm").glob("card*-*/status")):
+        try:
+            if status.read_text().strip() != "connected":
+                continue
+            w, h = (status.parent / "modes").read_text().split()[0].split("x")
+            return int(w), int(h)
+        except (OSError, ValueError, IndexError):
+            continue
+    return None
+
+
+# The screen (the official 7" display is 800x480; an HDMI one may be anything). The
+# on-screen overlays are drawn on a canvas 800 wide and of the screen's shape, so they
+# keep their proportions: 800x480 on the 7" display, 800x600 on a 4:3 screen.
+DISPLAY_W, DISPLAY_H = display_mode() or (800, 480)
+SCREEN_W, SCREEN_H = 800, round(800 * DISPLAY_H / DISPLAY_W)
 TICKS_PER_SEC = 10_000_000
 FONT = r"\fnDejaVu Sans Mono"
 GREEN = "&H66FF33&"  # ASS colours are BGR
@@ -57,7 +79,8 @@ DEFAULT_CONFIG = {
     "server": "",   # e.g. "http://192.168.1.20:8096" (install.sh asks for it)
     "api_key": "",
     "user": "",  # Jellyfin user whose library is used; empty = first admin
-    "audio_device": "alsa/plughw:CARD=Headphones",
+    # mpv's --audio-device; "auto": the amp, else the HDMI screen, else the 3.5mm jack
+    "audio_device": "auto",
     "max_width": 854,
     "max_height": 480,
     "video_bitrate": 2500000,
@@ -77,8 +100,11 @@ DEFAULT_CONFIG = {
     "youtube_sync_hours": 6,
     "moonlight_host": "",         # a PC paired with Moonlight (address or name): adds a PC channel
     "moonlight_app": "Desktop",   # ...showing this app from its Sunshine
+    "crt_bend": 1.0,              # screen curvature of the CRT effect: times the preset's
+    "crt_scanlines": 1.0,         # darkness between the scanlines: times the preset's
     "night_hours": [22, 7],       # night dimming from/to (hour of day)
     "night_brightness": 20,       # percent
+    # Knob pins; null for no knob (touch only)
     "encoder": {"clk": 17, "dt": 27, "sw": 22, "reverse": False},         # channels
     "volume_encoder": {"clk": 23, "dt": 24, "sw": 25, "reverse": False},  # volume; press = brightness
     "volume_step": 2,      # percent per click of the second knob, in volume mode
@@ -400,6 +426,35 @@ def holds_display(pid):
     return False
 
 
+def find_audio_device():
+    """mpv's --audio-device for "auto": the MAX98357A amp if it's enabled, else the HDMI port
+    with a screen on it, else the 3.5mm jack, else any HDMI port (else mpv's default)."""
+    cards = set()
+    for path in Path("/proc/asound").glob("card*/id"):
+        try:
+            cards.add(path.read_text().strip())
+        except OSError:
+            pass
+    if "MAX98357A" in cards:
+        return "alsa/plughw:CARD=MAX98357A"
+    # HDMI sound goes through ALSA's iec958 plugin ("hdmi:"); plughw can't make its format.
+    # The ports are HDMI-A-1 and -2 to DRM, vc4hdmi0 and 1 to ALSA.
+    hdmi = [f"vc4hdmi{n}" for n in (0, 1) if f"vc4hdmi{n}" in cards]
+    for status in sorted(Path("/sys/class/drm").glob("card*-HDMI-A-*/status")):
+        try:
+            port = int(status.parent.name.rsplit("-", 1)[1]) - 1
+            connected = status.read_text().strip() == "connected"
+        except (OSError, ValueError):
+            continue
+        if connected and f"vc4hdmi{port}" in cards:
+            return f"alsa/hdmi:CARD=vc4hdmi{port},DEV=0"
+    if "Headphones" in cards:
+        return "alsa/plughw:CARD=Headphones"
+    if hdmi:
+        return f"alsa/hdmi:CARD={hdmi[0]},DEV=0"
+    return "auto"
+
+
 # --------------------------------------------------------------------------- Jellyfin
 
 class Jellyfin:
@@ -533,13 +588,15 @@ class Jellyfin:
 # --------------------------------------------------------------------------- mpv
 
 def memory_limit():
-    """The most mpv may use (RAM and swap together): half the Pi's RAM, at least 1 GB."""
+    """The most mpv may use (RAM and swap together): half the Pi's RAM, but at least 1 GB
+    or 3/4 of the RAM, whichever is less (on a 1 GB Pi half is about what mpv needs)."""
     try:
         with open("/proc/meminfo") as f:
             total_kb = int(f.readline().split()[1])  # "MemTotal:  8007380 kB"
     except (OSError, ValueError, IndexError):
         return None  # no /proc: no limit
-    return max(total_kb * 1024 // 2, 1 << 30)
+    total = total_kb * 1024
+    return max(total // 2, min(1 << 30, total * 3 // 4))
 
 
 def process_memory(pid):
@@ -657,7 +714,10 @@ class Mpv:
 
 def start_encoder(pins, post, prefix=""):
     """A rotary encoder with push button, posting "<prefix>rotate" (+1/-1), "<prefix>press"
-    and "<prefix>release" events. The channel knob has no prefix, the volume knob "vol-"."""
+    and "<prefix>release" events. The channel knob has no prefix, the volume knob "vol-".
+    No pins (null in config.json): no knob."""
+    if not pins:
+        return None
     try:
         from gpiozero import Button, RotaryEncoder
     except ImportError:
@@ -677,7 +737,10 @@ def start_encoder(pins, post, prefix=""):
     return encoder, button  # keep references alive
 
 
-def touch_loop(cfg, post, long_press=0.8, swipe=80):
+def touch_loop(cfg, post, long_press=0.8, hold=3.0, swipe=80):
+    """Posts "tap" (x, y), "swipe" (direction), "longpress" after long_press seconds held still
+    and "touch-hold" after hold seconds (which leaves the PC channel, as the TV ignores the
+    rest while the PC has the touchscreen)."""
     try:
         import evdev
         from evdev import ecodes
@@ -722,7 +785,7 @@ def touch_loop(cfg, post, long_press=0.8, swipe=80):
             post("swipe", "left" if dx < 0 else "right")
 
     rx = ry = 0
-    touching = was_touching = fired = False
+    touching = was_touching = fired = held = False
     start = pos = (0, 0)
     down_at = None
     while True:
@@ -739,17 +802,20 @@ def touch_loop(cfg, post, long_press=0.8, swipe=80):
                     # Act on whole frames: the finger position and touch state arrive in any order.
                     pos = to_screen(rx, ry)
                     if touching and not was_touching:
-                        start, down_at, fired = pos, time.monotonic(), False
+                        start, down_at, fired, held = pos, time.monotonic(), False, False
                     elif was_touching and not touching:
                         if not fired:
                             release(start, pos)
                         down_at = None
                     was_touching = touching
         moved = max(abs(pos[0] - start[0]), abs(pos[1] - start[1]))
-        if down_at is not None and not fired and moved < swipe / 2 \
-                and time.monotonic() - down_at >= long_press:
+        still = down_at is not None and moved < swipe / 2
+        if still and not fired and time.monotonic() - down_at >= long_press:
             fired = True
             post("longpress")
+        if still and not held and time.monotonic() - down_at >= hold:
+            held = True
+            post("touch-hold")
 
 
 def fifo_loop(post):
@@ -910,6 +976,10 @@ class TV:
         self.asleep = False
         self.pc = None             # the Moonlight session while the PC has the screen
         self.pc_check = None       # token of the "is the PC there?" check in flight
+        self.audio_device = cfg["audio_device"]
+        if self.audio_device == "auto":
+            self.audio_device = find_audio_device()
+        log.info("sound: %s", self.audio_device)
         self.mpv = Mpv(self._mpv_args(), lambda ev: self.post("mpv", ev))
         self.mpv.command("observe_property", 1, "paused-for-cache")  # a stream starved of data
 
@@ -930,7 +1000,7 @@ class TV:
                 "--osd-level=0", "--blend-subtitles=video",  # subtitles under the CRT shader
                 "--prefetch-playlist=yes", "--cache=yes", "--quiet",
                 "--msg-level=all=warn,mkv=error",  # mkv: "not seekable" notice on every stream
-                f"--audio-device={self.cfg['audio_device']}",
+                f"--audio-device={self.audio_device}",
                 # One fixed output format, kept open with silence, so the audio device is
                 # never closed or reconfigured between programmes (the amp pops when it is).
                 # s32: otherwise the format of whatever plays first sticks for good; the test
@@ -949,8 +1019,31 @@ class TV:
         """The shader chain: glitch (when on) runs on the video before the CRT look."""
         chain = [self.GLITCH_SHADER] if self.glitches else []
         if self.settings["crt"] != "off":
-            chain.append(str(SHADER_DIR / f"crt-{self.settings['crt']}.glsl"))
+            chain.append(self.crt_shader(self.settings["crt"]))
         return chain
+
+    # Scanlines are drawn in screen pixels, tuned on the 480-line 7" display: on a taller
+    # screen each is this many pixels, so there are as many lines and they show as much.
+    SCAN_SCALE = max(1, round(DISPLAY_H / 480))
+
+    def crt_shader(self, level):
+        """The CRT preset's shader file, or a copy of it (in /tmp) with its #defines changed
+        for this TV (crt_bend, crt_scanlines, the screen's height): mpv's vo=gpu has no
+        shader parameters."""
+        path = SHADER_DIR / f"crt-{level}.glsl"
+        bend, scan = self.cfg["crt_bend"], self.cfg["crt_scanlines"]
+        if bend == 1 and scan == 1 and self.SCAN_SCALE == 1:
+            return str(path)
+        change = {"CURVATURE": lambda v: v * bend, "SCANLINES": lambda v: min(1.0, v * scan),
+                  "SCAN_SCALE": lambda v: float(self.SCAN_SCALE)}
+        text = re.sub(r"(#define (\w+)\s+)([\d.]+)",
+                      lambda m: f"{m.group(1)}{change[m.group(2)](float(m.group(3))):.4f}"
+                      if m.group(2) in change else m.group(0), path.read_text())
+        # A name per version: mpv keeps a shader file it has read for as long as it runs.
+        copy = Path("/tmp/crt-tv-shaders") / f"{path.stem}-b{bend:g}-s{scan:g}-x{self.SCAN_SCALE}.glsl"
+        copy.parent.mkdir(exist_ok=True)
+        copy.write_text(text)
+        return str(copy)
 
     def set_glitch(self, reason, on):
         before = bool(self.glitches)
@@ -988,6 +1081,10 @@ class TV:
 
     def handle(self, kind, arg):
         if self.pc and kind in self.PC_IGNORES:
+            return
+        if kind == "touch-hold":
+            if self.pc:
+                self.pc_pause()
             return
         if kind not in ("mpv", "stream-ready", "stream-failed", "pc-check", "pc-alive", "pc-ended"):
             log.info("input: %s %s", kind, "" if arg is None else arg)
@@ -1032,7 +1129,8 @@ class TV:
         words = line.split()
         simple = {"up": ("rotate", 1), "down": ("rotate", -1), "click": ("click", None),
                   "skip": ("click", None), "hold": ("hold", None), "menu": ("menu", None),
-                  "vol+": ("vol-rotate", 1), "vol-": ("vol-rotate", -1), "knob": ("vol-press", None)}
+                  "vol+": ("vol-rotate", 1), "vol-": ("vol-rotate", -1), "knob": ("vol-press", None),
+                  "touchhold": ("touch-hold", None)}
         if words[0] in simple:
             self.handle(*simple[words[0]])
         elif words[0] == "tap" and len(words) == 3:
@@ -1605,7 +1703,7 @@ class TV:
     # ---- on-screen control bar (touch)
 
     CONTROLS = ["CH ▼", "CH ▲", "◀◀ START", "SKIP ▶▶", "VOL −", "VOL +", "MENU"]
-    BAR_X, BAR_Y, BUTTON_W, BUTTON_H, BUTTON_GAP = 16, 398, 102, 66, 9
+    BAR_X, BAR_Y, BUTTON_W, BUTTON_H, BUTTON_GAP = 16, SCREEN_H - 82, 102, 66, 9
 
     def control_at(self, x, y):
         offset = x - self.BAR_X
@@ -1743,7 +1841,7 @@ class TV:
     def show_level(self, segments=25):
         """An old-TV level bar (volume or brightness) across the lower part of the screen.
         After a few idle seconds it goes away and the knob is back on volume."""
-        x0, y0, w, h, gap = 150, 352, 14, 30, 6
+        x0, y0, w, h, gap = 150, SCREEN_H - 128, 14, 30, 6
         if self.level_mode == "brightness":
             value, label, colour = self.settings["brightness"], "BRIGHTNESS", "&H33DDFF&"  # amber
         else:
@@ -1843,7 +1941,7 @@ class TV:
         host, app = self.cfg["moonlight_host"], self.cfg["moonlight_app"]
         log.info("streaming %s from %s", app, host)
         pc["proc"] = proc = subprocess.Popen(
-            ["moonlight-qt", "stream", host, app, "--resolution", f"{SCREEN_W}x{SCREEN_H}", "--fps", "60",
+            ["moonlight-qt", "stream", host, app, "--resolution", f"{DISPLAY_W}x{DISPLAY_H}", "--fps", "60",
              "--audio-on-host"],
             env=dict(os.environ, SDL_AUDIODRIVER="dummy"),  # no sound device: it would take the amp's
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -1884,6 +1982,23 @@ class TV:
         self.show_card()  # (which closes Moonlight)
         self.show_banner(["NO SIGNAL"], seconds=self.PC_RETRY)
         self.after("tune", self.PC_RETRY, lambda: self.tune("tune"))
+
+    def pc_pause(self):
+        """A finger held still on the PC's screen: the way off the PC channel without knobs.
+        Take the screen back and show the control bar; left alone, it goes back to the PC."""
+        log.info("leaving the PC for the control bar")
+        self.show_card()  # (which closes Moonlight)
+        self.show_banner()
+        self.show_controls()
+        self.after("pc-resume", 1, self.pc_resume)
+
+    def pc_resume(self):
+        if self.channel_key() != "pc" or self.pc or self.pc_check or self.menu or self.asleep:
+            return  # changed channel, reconnecting already, or the menu's up (closing it tunes)
+        if self.controls_visible:
+            self.after("pc-resume", 1, self.pc_resume)
+        else:
+            self.tune("tune")
 
     def stop_pc(self):
         """Close Moonlight, if it's on, and give the screen back to mpv."""
