@@ -133,7 +133,8 @@ The card is drawn by `tools/make_testcard.py` (needs Pillow) into `assets/testca
 
 Other `config.json` options (defaults in `DEFAULT_CONFIG` in `tv.py`): `user` (Jellyfin user,
 empty = first admin), `max_width`/`max_height`/`video_bitrate` (stream quality),
-`min_channel_items`, `random_start_max`, `card_min_seconds`, `crt_bend` (screen curvature of
+`min_channel_items`, `random_start_max`, `card_min_seconds`, `screen_mode` (e.g. `"1280x720"`
+for a rougher picture on a 1080p screen; the PC channel keeps the screen's own mode), `crt_bend` (screen curvature of
 the CRT effect, times the preset's: e.g. `1.5` for 50% more), `crt_scanlines` (how dark the
 gaps between scanlines are, also times the preset's), `night_hours` and
 `night_brightness` (night dimming, default 22-07 at 20%), `glitch_every`, `glitch_length`,

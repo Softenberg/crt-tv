@@ -100,6 +100,9 @@ DEFAULT_CONFIG = {
     "youtube_sync_hours": 6,
     "moonlight_host": "",         # a PC paired with Moonlight (address or name): adds a PC channel
     "moonlight_app": "Desktop",   # ...showing this app from its Sunshine
+    # The screen mode while the TV shows, e.g. "1280x720" for a rougher picture than a
+    # 1080p screen's own; empty = the screen's own. The PC channel always uses the screen's own.
+    "screen_mode": "",
     "crt_bend": 1.0,              # screen curvature of the CRT effect: times the preset's
     "crt_scanlines": 1.0,         # darkness between the scanlines: times the preset's
     "night_hours": [22, 7],       # night dimming from/to (hour of day)
@@ -976,6 +979,11 @@ class TV:
         self.asleep = False
         self.pc = None             # the Moonlight session while the PC has the screen
         self.pc_check = None       # token of the "is the PC there?" check in flight
+        mode = cfg["screen_mode"]
+        mode_h = int(mode.split("x")[1]) if mode else DISPLAY_H
+        # Scanlines are drawn in screen pixels, tuned on the 480-line 7" display: on a taller
+        # screen each is this many pixels, so there are about as many lines and they show as much.
+        self.scan_scale = max(1, round(mode_h / 480))
         self.audio_device = cfg["audio_device"]
         if self.audio_device == "auto":
             self.audio_device = find_audio_device()
@@ -1009,6 +1017,9 @@ class TV:
                 "--audio-stream-silence=yes",
                 f"--volume={self.settings['volume']}",
                 f"--keepaspect={'yes' if self.settings['aspect'] == 'keep' else 'no'}"]
+        if self.cfg["screen_mode"]:
+            # mpv puts the screen back in its own mode when it lets go of it for the PC.
+            args.append(f"--drm-mode={self.cfg['screen_mode']}")
         if self.shaders():
             args.append(f"--glsl-shaders={','.join(self.shaders())}")
         return args
@@ -1022,25 +1033,21 @@ class TV:
             chain.append(self.crt_shader(self.settings["crt"]))
         return chain
 
-    # Scanlines are drawn in screen pixels, tuned on the 480-line 7" display: on a taller
-    # screen each is this many pixels, so there are as many lines and they show as much.
-    SCAN_SCALE = max(1, round(DISPLAY_H / 480))
-
     def crt_shader(self, level):
         """The CRT preset's shader file, or a copy of it (in /tmp) with its #defines changed
         for this TV (crt_bend, crt_scanlines, the screen's height): mpv's vo=gpu has no
         shader parameters."""
         path = SHADER_DIR / f"crt-{level}.glsl"
         bend, scan = self.cfg["crt_bend"], self.cfg["crt_scanlines"]
-        if bend == 1 and scan == 1 and self.SCAN_SCALE == 1:
+        if bend == 1 and scan == 1 and self.scan_scale == 1:
             return str(path)
         change = {"CURVATURE": lambda v: v * bend, "SCANLINES": lambda v: min(1.0, v * scan),
-                  "SCAN_SCALE": lambda v: float(self.SCAN_SCALE)}
+                  "SCAN_SCALE": lambda v: float(self.scan_scale)}
         text = re.sub(r"(#define (\w+)\s+)([\d.]+)",
                       lambda m: f"{m.group(1)}{change[m.group(2)](float(m.group(3))):.4f}"
                       if m.group(2) in change else m.group(0), path.read_text())
         # A name per version: mpv keeps a shader file it has read for as long as it runs.
-        copy = Path("/tmp/crt-tv-shaders") / f"{path.stem}-b{bend:g}-s{scan:g}-x{self.SCAN_SCALE}.glsl"
+        copy = Path("/tmp/crt-tv-shaders") / f"{path.stem}-b{bend:g}-s{scan:g}-x{self.scan_scale}.glsl"
         copy.parent.mkdir(exist_ok=True)
         copy.write_text(text)
         return str(copy)
