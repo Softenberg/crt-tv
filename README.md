@@ -53,8 +53,8 @@ an API key for it: in Jellyfin, **Dashboard → API Keys → +**.
    git clone https://github.com/Softenberg/crt-tv.git ~/crt-tv
    cd ~/crt-tv && ./install.sh
    ```
-3. Answer the installer's questions: whether you use the MAX98357A amp, whether the knobs
-   are connected, your Jellyfin server address (e.g. `http://192.168.1.20:8096`), the API key, and optionally a YouTube playlist.
+3. Answer the installer's questions: whether you use the MAX98357A amp, whether the channel
+   knob and the volume knob are connected, your Jellyfin server address (e.g. `http://192.168.1.20:8096`), the API key, and optionally a YouTube playlist.
 
 The installer checks that it can reach Jellyfin, then sets the TV up to start at every boot
 (rebooting once first if it enabled the amp). Settings are in `~/crt-tv/config.json`; after
@@ -71,8 +71,9 @@ shows mpv failing to open the device) and the picture plays silent.
 
 ### Touch only
 
-With no knobs, answer No to the installer's knob question (or set `"encoder": null` and
-`"volume_encoder": null` in `config.json`). The touchscreen then does it all: tap for the
+With no knobs, answer No to the installer's channel knob and volume knob questions (or set
+`"encoder": null` and `"volume_encoder": null` in `config.json`; either can be left out on its
+own). The touchscreen then does it all: tap for the
 control bar (channel, start again, skip, volume, menu), swipe up/down to change channel,
 sideways to skip, long-press for the menu. On the PC channel the touchscreen is the PC's
 mouse, so to leave it hold a finger still on the screen for 3 seconds: the TV takes the

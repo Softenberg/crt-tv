@@ -46,25 +46,30 @@ case "$amp" in
         ;;
 esac
 
-echo "== Controls"
-printf "Rotary encoder knobs connected? (No: the touchscreen does everything) [Y/n] "
-read -r knobs
-case "$knobs" in
-    [nN]*) KNOBS=0 ;;
-    *) KNOBS=1 ;;
-esac
+echo "== Knobs (without them the touchscreen does everything)"
+# Prints 1 if the answer is yes (the default), 0 if no.
+ask_knob() {
+    printf "%s connected? [Y/n] " "$1" >&2
+    read -r answer
+    case "$answer" in
+        [nN]*) echo 0 ;;
+        *) echo 1 ;;
+    esac
+}
+CHANNEL_KNOB=$(ask_knob "Channel knob")
+VOLUME_KNOB=$(ask_knob "Volume knob")
 
 if [ -f "$CONFIG" ]; then
     echo "== Keeping existing config.json (audio set to $AUDIO)"
-    python3 - "$CONFIG" "$AUDIO" "$KNOBS" <<'EOF'
+    python3 - "$CONFIG" "$AUDIO" "$CHANNEL_KNOB" "$VOLUME_KNOB" <<'EOF'
 import json, sys
-path, audio, knobs = sys.argv[1:]
+path, audio, channel_knob, volume_knob = sys.argv[1:]
 cfg = json.load(open(path))
 cfg["audio_device"] = audio
-for knob in ("encoder", "volume_encoder"):
-    if knobs == "0":
+for knob, present in (("encoder", channel_knob), ("volume_encoder", volume_knob)):
+    if present == "0":
         cfg[knob] = None
-    elif cfg.get(knob, {}) is None:
+    elif knob in cfg and cfg[knob] is None:
         del cfg[knob]  # back to the default pins
 json.dump(cfg, open(path, "w"), indent=2)
 EOF
@@ -82,15 +87,17 @@ else
     done
     printf "YouTube playlist URL for a YouTube channel (optional, Enter to skip): "
     read -r playlist
-    python3 - "$CONFIG" "$server" "$key" "$AUDIO" "$playlist" "$KNOBS" <<'EOF'
+    python3 - "$CONFIG" "$server" "$key" "$AUDIO" "$playlist" "$CHANNEL_KNOB" "$VOLUME_KNOB" <<'EOF'
 import json, sys
-path, server, key, audio, playlist, knobs = (a.strip() for a in sys.argv[1:])
+path, server, key, audio, playlist, channel_knob, volume_knob = (a.strip() for a in sys.argv[1:])
 if "://" not in server:
     server = "http://" + server  # "192.168.1.20:8096" is fine too
 cfg = {"server": server.rstrip("/"), "api_key": key, "user": "", "audio_device": audio,
        "youtube_playlist": playlist}
-if knobs == "0":
-    cfg["encoder"] = cfg["volume_encoder"] = None
+if channel_knob == "0":
+    cfg["encoder"] = None
+if volume_knob == "0":
+    cfg["volume_encoder"] = None
 json.dump(cfg, open(path, "w"), indent=2)
 EOF
     chmod 600 "$CONFIG"
